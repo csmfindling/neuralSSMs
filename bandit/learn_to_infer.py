@@ -312,35 +312,21 @@ if __name__ == "__main__":
     from task import SwitchingBandit
     import time
 
-    # newinit_val_0_1 -> Recinit -1 and Winit to 0.1, beta=2
-    # newinit_val_1 -> Recinit -1 and Winit to 1, beta=2
-    # newinit_val_0 -> Recinit 0 and Winit to 0, beta=2
-    # newinit_val_0_beta2 -> Recinit -1 and Winit to 0, beta=2
-    # newinit_val_0_beta3 -> Recinit -1 and Winit to 0, beta=3
-    # newinit_val_0_beta4 -> Recinit -1 and Winit to 0, beta=4
-    # newinit_val_0_beta5 -> Recinit -1 and Winit to 0, beta=5
-
     np.random.seed(index)
     torch.manual_seed(index)
 
     self = Worker(
         SwitchingBandit(),
         "results/source/saved_models",
-        "banditGRU_newinit_val_0_beta5_id{0}".format(index),
+        "banditGRU_id{0}".format(index),
     )
 
-    # newinit_val_0_1 -> Recinit -1 and Winit to 0.1, beta=2
-    # newinit_val_1 -> Recinit -1 and Winit to 1, beta=2
-    # newinit_val_0 -> Recinit 0 and Winit to 0, beta=2
-    # newinit_val_0_beta2 -> Recinit -1 and Winit to 0, beta=2
-    # newinit_val_0_beta3 -> Recinit -1 and Winit to 0, beta=3
-    # newinit_val_0_beta3 -> Recinit -1 and Winit to 0, beta=4
-    # newinit_val_0_beta3 -> Recinit -1 and Winit to 0, beta=5
-
+    self.train()
     self.load_model()
+    
     ffs = [0.05] * 500 + [0.3] * 500
 
-    self.env.reset(nb_tasks=1000, ffs=ffs) #, mus=[0.1] * 1000)
+    self.env.reset(nb_tasks=1000, ffs=ffs)
     start_time = time.time()
     result = self.evaluate(use_ground_truth=False)
     end_time = time.time()
@@ -348,18 +334,3 @@ if __name__ == "__main__":
     estimated_false_positive_rate = result['params_emission'][:, -1, :101].sum(axis=-1)
     print(estimated_false_positive_rate[:500].mean())
     print(estimated_false_positive_rate[500:].mean())
-
-    # simulate a subject
-    from data.load_and_process_data import convert_mat_to_dataframe
-    trials_df = convert_mat_to_dataframe()
-    condition_index, subject_id, sample = 1, 2, 'sample2'
-    subtrials_df = trials_df[(trials_df.subj == subject_id) & (trials_df.cond == condition_index) & (trials_df.samp == sample)]
-    self.env.reset_to_participant_task(subtrials_df)
-    col_name = 'bandit' if condition_index == 0 else 'category'
-    self.participant_params = {
-        'alpha': subtrials_df.alpha.iloc[0],
-        'omega': subtrials_df.omega.iloc[0]
-    }
-    h = subtrials_df.h.iloc[0]
-    results = self.evaluate()
-

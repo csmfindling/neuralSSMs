@@ -1,4 +1,4 @@
-# neuralHMMs — `code/`
+# neuralHMMs ï¿½ `code/`
 
 Code for training and evaluating **neural networks that learn to infer** the latent
 state of switching (hidden Markov / state-space) models, and for comparing them
@@ -6,7 +6,7 @@ against near-optimal Bayesian inference.
 
 The core idea (`learn_to_infer`): instead of hand-deriving the Bayesian filter for
 a generative model, we train recurrent networks (GRUs) end-to-end so that their
-hidden state parameterises the quantities needed for online inference — the
+hidden state parameterises the quantities needed for online inference ï¿½ the
 **transition/volatility** term and the **emission** term of the model. The trained
 network can then be run on simulated tasks or on real participant data and compared
 to the optimal solution obtained by particle filtering.
@@ -27,27 +27,67 @@ training, analysis, and figure generation, plus saved checkpoints, results
 
 ### Task folders
 
-- **`bandit/`** — Switching two-armed bandit with continuous (Gaussian) emissions and
+- **`bandit/`** ï¿½ Switching two-armed bandit with continuous (Gaussian) emissions and
   a drifting switch probability. `SwitchingBandit` also supports replaying real
   participant trials (`reset_to_participant_task`). Includes `fit_model.py` and
   `slurm.sh` for cluster training.
-- **`WP/`** — Probabilistic reversal / prediction task (`probabilistic_task`),
+- **`WP/`** ï¿½ Probabilistic reversal / prediction task (`probabilistic_task`),
   including "train from scratch" and finetuning experiments.
-- **`bandit_WP/`** — Variant combining the bandit and WP setups (`probabilistic_task`).
-- **`mastermind/`** — Mastermind-style inference task (`Mastermind`).
+- **`bandit_WP/`** ï¿½ Variant combining the bandit and WP setups (`probabilistic_task`).
+- **`mastermind/`** ï¿½ Mastermind-style inference task (`Mastermind`).
 
 ### Shared / support
 
-- **`func_utils.py`** — Small shared helpers: `compute_volatility`,
+- **`func_utils.py`** ï¿½ Small shared helpers: `compute_volatility`,
   `compute_emission`, `compute_association`, and stimulus-distortion functions
   (`stimfun_colour`, `stimfun_bandit`).
-- **`data/`** — Real behavioural data (RLINF experiment, `.mat` files) and loaders.
+- **`data/`** ï¿½ Real behavioural data (RLINF experiment, `.mat` files) and loaders.
   `load_and_process_data.py` (`convert_mat_to_dataframe`) turns the MATLAB output
   into a tidy pandas dataframe; notebooks cover demographics and model fits.
-- **`data_stable_volatile/`** — Raw data and MATLAB fitting scripts for the
+- **`data_stable_volatile/`** ï¿½ Raw data and MATLAB fitting scripts for the
   stable/volatile version of the experiment.
-- **`saved_models/`**, **`*/figures/`**, **`*/results/`** — Trained checkpoints,
+- **`saved_models/`**, **`*/figures/`**, **`*/results/`** ï¿½ Trained checkpoints,
   generated figures, and cached results.
+
+## Algorithm (pseudo-code)
+
+Two GRUs maintain online estimates of the model parameters needed by a Bayesian
+filter: a **transition GRU** outputs the switch / volatility probability ?<sub>t</sub>,
+and an **emission GRU** outputs the emission distribution p(y | z). Filtering
+itself stays closed-form; only those two parameter maps are learned.
+
+### Online inference (`Worker.evaluate`)
+
+At each trial *t*, with filtering messages ?<sub>t?1</sub> ? p(z<sub>t?1</sub>, y<sub>1:t?1</sub>):
+
+```text
+h_?, h_e  ? initial RNN states
+??        ? uniform over arms
+
+for t = 1 ï¿½ T:
+    # 1. Map RNN states ? model parameters
+    ?_t        ? ?(W_? ï¿½ h_?)                  # volatility
+    p_gen      ? normalize(?(W_e ï¿½ h_e))        # emission pmf over stimulus levels
+
+    # 2. Predict step  (two-state HMM transition)
+    p(z_t | y_{1:t?1})  ?  (1 ? ?_t) ï¿½ ?_{t?1}  +  ?_t ï¿½ flip(?_{t?1})
+
+    # 3. Act, observe emission for both arms
+    a_t        ? argmax_z  p(z_t | y_{1:t?1})   # (randomize ties)
+    y_t^(0), y_t^(1)  ? feedback for arms 0, 1
+
+    # 4. Update step
+    p(y_t | z) ? p_gen[y_t^(z)]
+    ?_t        ? p(z_t | y_{1:t?1}) ï¿½ p(y_t | z_t)   # unnormalized filtering
+
+    # 5. Update RNNs with a detached observation / belief summary
+    h_?  ? GRU_?( log p(y|a_t) ? log p(y|1?a_t) ;  h_? )
+    h_e  ? GRU_e( [p?(z*), y^(z*)] ;  h_e )      # z* = MAP predictive belief
+```
+
+Returned quantities include the trial-wise ?<sub>t</sub>, emission pmfs, actions,
+rewards, and final log-? (used as the training objective).
+
 
 ## Usage
 
@@ -56,14 +96,13 @@ Because `learn_to_infer.py` / `optimality.py` import `task` and `func_utils` by
 plain name, run them from inside their task folder (or with that folder and `code/`
 on `PYTHONPATH`).
 
-Train a bandit inference network:
 
 ```bash
 cd bandit
 python learn_to_infer.py <seed>   # trains a Worker and checkpoints under results/.../saved_models
 ```
 
-Evaluate / benchmark against the optimal model, then analyse — see
+Evaluate / benchmark against the optimal model, then analyse ï¿½ see
 `bandit/learn_to_infer.ipynb` and `bandit/optimality.ipynb` for the typical flow:
 build the environment (`SwitchingBandit`), construct a `Worker`, `load_model()`,
 reset the environment (`env.reset(...)` or `env.reset_to_participant_task(...)`),
