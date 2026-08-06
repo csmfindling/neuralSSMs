@@ -103,6 +103,16 @@ source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
+On a typical laptop with a decent network, installing `requirements.txt` takes
+about **30-90 seconds** (mostly downloading the `torch` wheel). A cold install
+on a slow link can take a few minutes. Example timing from a normal machine:
+
+```text
+real    0m49.603s
+user    0m22.471s
+sys     0m4.659s
+```
+
 ## Usage
 
 Most work is done through the notebooks, but the scripts are runnable directly.
