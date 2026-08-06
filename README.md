@@ -88,24 +88,6 @@ for t = 1 .. T:
 Returned quantities include the trial-wise `nu_t`, emission pmfs, actions,
 rewards, and final `log alpha` (used as the training objective).
 
-### Training (`Worker.train`)
-
-```text
-for episode = 1 .. N:
-    env.reset(batch of tasks)
-    result <- evaluate()                            # forward pass above
-
-    L_marginal <- - mean_i  log sum_z  alpha_T^{(i)}(z)   # maximize marginal likelihood
-    L_slope    <- ReLU( mass of p_gen on negative stimuli - 1/2 )   # soft prior
-    L          <- L_marginal + lambda * L_slope
-
-    backprop through GRUs + readout weights; optimizer step
-    periodically checkpoint the network
-```
-
-The networks never see ground-truth `nu` or emission parameters; they discover them
-by maximising the evidence of the observed emissions under the induced filter.
-
 ## Requirements
 
 Python 3.9. Main dependencies: `torch`, `numpy`, `scipy`, `pandas`, `scikit-learn`,
@@ -128,7 +110,7 @@ Because `learn_to_infer.py` / `optimality.py` import `task` and `func_utils` by
 plain name, run them from inside their task folder (or with that folder and `code/`
 on `PYTHONPATH`).
 
-Quick start (short train -> load -> plot metrics), look at `demo.ipynb`
+**Quick start (short train -> load -> plot metrics), look at `demo.ipynb`**
 
 Train a full bandit inference network:
 
