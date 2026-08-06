@@ -165,14 +165,14 @@ class Worker(torch.nn.Module):
             logpredict = np.log(0.5) + torch.stack([
                 (logpredict_0[np.arange(self.env.num_tasks)[:, None], contexts[:, i_trial]] * (contexts[:, i_trial] != -1)).sum(axis=-1),
                 (logpredict_1[np.arange(self.env.num_tasks)[:, None], contexts[:, i_trial]] * (contexts[:, i_trial] != -1)).sum(axis=-1)
-            ]).squeeze().T # p(z_t, c_t) = p(z_t) • p(c_t | z_t)
+            ]).T # p(z_t, c_t) = p(z_t) • p(c_t | z_t)
 
             # compute emission probabilities if needed
             if self.w_emission and not use_probabilitistic_reward:
                 p_gen = compute_emission(rnn_state_emission, self.W_output_emission)
                 proba_emission_arm0 = p_gen[:, torch.arange(self.env.num_tasks), self.env.idx_arm0[:, i_trial]]
                 proba_emission_arm1 = p_gen[:, torch.arange(self.env.num_tasks), self.env.idx_arm1[:, i_trial]]
-                emission_probs = torch.stack([proba_emission_arm0, proba_emission_arm1]).squeeze().T
+                emission_probs = torch.stack([proba_emission_arm0, proba_emission_arm1]).squeeze(dim=1).T
             else:
                 if use_probabilitistic_reward:
                     emission_probs = torch.zeros([self.env.num_tasks, 2])
@@ -218,7 +218,7 @@ class Worker(torch.nn.Module):
                 ).float()
                 _, rnn_state_association = self.gru_association(input_state.T.unsqueeze(1), rnn_state_association)
 
-            all_probas_association[:, i_trial] = torch.sigmoid(compute_association(rnn_state_association, self.W_output_association)).squeeze().detach()
+            all_probas_association[:, i_trial] = torch.sigmoid(compute_association(rnn_state_association, self.W_output_association)).detach()
             if self.w_emission:
                 all_params_emission[:, i_trial] = compute_emission(rnn_state_emission, self.W_output_emission)
 
@@ -343,6 +343,10 @@ class Worker(torch.nn.Module):
 
 
 if __name__ == "__main__":
+    from learn_to_infer import Worker
+    import numpy as np
+    import torch
+    from task import probabilistic_task
     try:
         index = int(sys.argv[1]) - 1
     except:
@@ -358,16 +362,19 @@ if __name__ == "__main__":
 
     self = Worker(
         probabilistic_task(),
-        "results/source/saved_models",
-        "WP_GRU_agent{0}".format(index_agent),
+        "results/source/saved_models_5cues",
+        "WP_GRU_agent{0}".format(index),
         w_emission=True,
-        train_w_emission=True,
-        train_in_cat_task_from_scratch=True,
-        entropy_reg=entropy_regs[index_reg],
-        associationFinetunedOnly=False
+        train_w_emission=False,
+        train_in_cat_task_from_scratch=False,
+        entropy_reg=None   
     )
+    self.load_model()
 
-    self.train()
+    self.env.generate_test_task(num_tasks=1, num_trials=500)
+    result = self.evaluate(use_probabilitistic_reward=False)    
+
+    #self.train()
 
     '''
     ffs = [0.1] * 500 + [0.3] * 500

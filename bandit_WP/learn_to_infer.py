@@ -104,7 +104,7 @@ class Worker(torch.nn.Module):
             logpredict_transition = torch.stack([
                 torch.logaddexp(log_alphas[:, 0] + log_1_minus_vol, log_alphas[:, 1] + logvol),
                 torch.logaddexp(log_alphas[:, 1] + log_1_minus_vol, log_alphas[:, 0] + logvol)
-            ]).squeeze().T # p(z_t , y_{1:(t-1)}) = \sum_s p(z_t | z_{t-1}=s) • p(z_{t-1}=s, y_{1:(t-1)})
+            ]).T # p(z_t , y_{1:(t-1)}) = \sum_s p(z_t | z_{t-1}=s) • p(z_{t-1}=s, y_{1:(t-1)})
             
             # renormalize log predicts
             if not KO_WP:
@@ -116,7 +116,7 @@ class Worker(torch.nn.Module):
                 logpredict_association = torch.stack([
                     (logpredict_0[np.arange(self.env.num_tasks)[:, None], contexts[:, i_trial]] * (contexts[:, i_trial] != -1)).sum(axis=-1),
                     (logpredict_1[np.arange(self.env.num_tasks)[:, None], contexts[:, i_trial]] * (contexts[:, i_trial] != -1)).sum(axis=-1)
-                ]).squeeze().T # p(c_t | z_t)
+                ]).T # p(c_t | z_t)
             
             logpredict_total = logpredict_transition if KO_WP else logpredict_association + logpredict_transition            
             # p(z_t, c_t, y_{1:(t-1)}) = p(c_t | z_t) • p(z_t , y_{1:(t-1)})
@@ -137,7 +137,7 @@ class Worker(torch.nn.Module):
             p_gen = compute_emission(rnn_state_emission, self.W_output_emission)
             proba_emission_arm0 = p_gen[:, torch.arange(self.env.num_tasks), self.env.idx_arm0[:, i_trial]]
             proba_emission_arm1 = p_gen[:, torch.arange(self.env.num_tasks), self.env.idx_arm1[:, i_trial]]
-            emission_probs = torch.stack([proba_emission_arm0, proba_emission_arm1]).squeeze().T
+            emission_probs = torch.stack([proba_emission_arm0, proba_emission_arm1]).squeeze(dim=1).T
 
             if self.train_from_scratch:
                 log_alphas = logpredict_total + emission_probs.log() # p(z_t, c_t, y_{1:t}) = p(y_t | z_t) • p(z_t, c_t, y_{1:(t-1)})
@@ -315,6 +315,10 @@ class Worker(torch.nn.Module):
 
 
 if __name__ == "__main__":
+    from learn_to_infer import Worker
+    import numpy as np
+    import torch
+    from task import probabilistic_task
     try:
         index = int(sys.argv[1])
     except:
@@ -335,12 +339,12 @@ if __name__ == "__main__":
         train_from_scratch=True,
         entropy_reg=entropy_regs[index_reg]
     )
-    self.train()
+    #self.train()
 
     self.load_model()
 
     np.random.seed(2)
-    self.env.generate_test_task(num_tasks=100, num_trials=500, num_steps=13, variable_length=True, nus=[0.2] * 100)
+    self.env.generate_test_task(num_tasks=1, num_trials=500)
     result = self.evaluate()
     print("Without KO: ", (result['outcomes'].mean() + 1) / 2, (result['selected_actions'].numpy() == self.env.correct_arms).mean())
     result = self.evaluate(KO_transition=True)

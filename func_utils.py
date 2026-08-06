@@ -20,8 +20,8 @@ def compute_emission_mastermind(_rnn_state_emission, _W_output_emission):
     _p_gen = torch.sigmoid(logits_emission)
     return 1 - _p_gen * 0.5
 
-def compute_association(_rnn_state_association, _W_output_association):
-    return torch.matmul(_rnn_state_association, _W_output_association).squeeze()
+def compute_association(_rnn_state_association, _W_output_association):    
+    return torch.matmul(_rnn_state_association, _W_output_association).squeeze(dim=0)
 
 def stimfun_colour(x, alpha, omega):
   """
