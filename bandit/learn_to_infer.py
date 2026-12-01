@@ -6,6 +6,7 @@ from torch.utils import tensorboard
 import os
 from func_utils import compute_volatility, compute_emission
 from fit_model import stimfun_colour, stimfun_bandit
+torch.set_num_threads(1)
 
 def get_slope(data):
     """
@@ -32,7 +33,7 @@ def get_slope(data):
 class Worker(torch.nn.Module):
     def __init__(
             self, game, model_path, model_name, num_units=32, init_type="xavier", optimizer="Adam", episode_count_max=5e4,
-            rnn_type="GRU", input_type='logodds'
+            rnn_type="GRU", input_type='logodds', learn_emission=True
         ):
         assert input_type in ['reward', 'logodds']
         super().__init__()
@@ -45,9 +46,14 @@ class Worker(torch.nn.Module):
         self.model_name = model_name + "_init_{0}_optim_{1}_episodeNbMax_{2}_numUnits_{3}_rnnType_{4}_inputType_{5}".format(
             self.init_type, optimizer, int(self.episode_count_max), num_units, rnn_type, input_type
         )
-        self.summary_writer = tensorboard.SummaryWriter("results/source/trainings_fullRNN/" + str(self.model_name))
+        if not learn_emission:
+            self.model_name = self.model_name + "_usedTrueEmission"
+            self.summary_writer = tensorboard.SummaryWriter("results/source/trainings_fullRNN_usedTrueEmission/" + str(self.model_name))
+            self.model_path = self.model_path + "_usedTrueEmission"
+        else:
+            self.summary_writer = tensorboard.SummaryWriter("results/source/trainings_fullRNN/" + str(self.model_name))
         self.nb_units = num_units
-
+        self.learn_emission = learn_emission        
         # transition RNN
         if rnn_type == "RNN":
             self.gru_transition = torch.nn.RNN(input_size=1, hidden_size=self.nb_units, batch_first=True, bias=True)
@@ -58,9 +64,10 @@ class Worker(torch.nn.Module):
 
         # emission RNN
         self.nb_emission_levels = 201
-        self.W_output_emission = torch.nn.Parameter(torch.zeros(self.nb_units, self.nb_emission_levels))
-        self.gru_emission = torch.nn.GRU(input_size=2, hidden_size=self.nb_units, batch_first=True, bias=True)
-        self.initial_rnn_emission = torch.nn.Parameter(torch.zeros(1, 1, self.nb_units))
+        if learn_emission:            
+            self.W_output_emission = torch.nn.Parameter(torch.zeros(self.nb_units, self.nb_emission_levels))
+            self.gru_emission = torch.nn.GRU(input_size=2, hidden_size=self.nb_units, batch_first=True, bias=True)
+            self.initial_rnn_emission = torch.nn.Parameter(torch.zeros(1, 1, self.nb_units))
 
         with torch.no_grad():
             # transition RNN
@@ -70,13 +77,18 @@ class Worker(torch.nn.Module):
             self.W_output_transition[:] = 0 # make this a positive number so that volatility at time 0 is null
 
             # emission RNN
-            for name, param in self.gru_emission.named_parameters():
-                if 'weight' in name:
-                    torch.nn.init.xavier_uniform_(param)
-            torch.nn.init.xavier_uniform_(self.W_output_emission)
+            if learn_emission:
+                for name, param in self.gru_emission.named_parameters():
+                    if 'weight' in name:
+                        torch.nn.init.xavier_uniform_(param)            
+                    torch.nn.init.xavier_uniform_(self.W_output_emission)
         
+        list_of_params_to_learn = [self.W_output_transition, ] + list(self.gru_transition.parameters())
+        if learn_emission:
+            list_of_params_to_learn += [self.W_output_emission, ] + list(self.gru_emission.parameters())
+
         self.optimizer = torch.optim.RMSprop(
-            [self.W_output_transition, self.W_output_emission] +  list(self.gru_transition.parameters()) + list(self.gru_emission.parameters()), 
+            list_of_params_to_learn, 
             lr=1e-3
         )
     
@@ -91,7 +103,8 @@ class Worker(torch.nn.Module):
         nb_tasks = self.env.n_tasks
         # Initialize RNN state
         rnn_state_transition = rnn_state_transition if rnn_state_transition is not None else self.initial_rnn_transition.tile(1, nb_tasks, 1)
-        rnn_state_emission = rnn_state_emission if rnn_state_emission is not None else self.initial_rnn_emission.tile(1, nb_tasks, 1)
+        if self.learn_emission:
+            rnn_state_emission = rnn_state_emission if rnn_state_emission is not None else self.initial_rnn_emission.tile(1, nb_tasks, 1)
         log_alphas = torch.ones([self.env.n_tasks, self.env.n_arms]) * np.log(0.5)
 
         # pre-compute parameters
@@ -107,7 +120,8 @@ class Worker(torch.nn.Module):
                 if self.env.trlnum[i_trial] == 1 and i_trial > 0:
                     log_alphas = torch.ones([self.env.n_tasks, self.env.n_arms]) * np.log(0.5)                
                     rnn_state_transition = self.initial_rnn_transition.tile(1, nb_tasks, 1)
-                    rnn_state_emission = self.initial_rnn_emission.tile(1, nb_tasks, 1)
+                    if self.learn_emission:
+                        rnn_state_emission = self.initial_rnn_emission.tile(1, nb_tasks, 1)
                     
             # compute volatility parameters
             if use_ground_truth:
@@ -164,7 +178,10 @@ class Worker(torch.nn.Module):
                 feedback_arm1 = self.env.feedback_arm1[:, i_trial]
 
             # compute emission probabilities
-            p_gen = compute_emission(rnn_state_emission, self.W_output_emission)
+            if self.learn_emission:
+                p_gen = compute_emission(rnn_state_emission, self.W_output_emission)
+            else:
+                p_gen = torch.from_numpy(self.env.p_gen[None]).float()
             proba_emission_arm0 = p_gen[:, torch.arange(self.env.n_tasks), idx_arm0]
             proba_emission_arm1 = p_gen[:, torch.arange(self.env.n_tasks), idx_arm1]
             emission_probs = torch.stack([proba_emission_arm0, proba_emission_arm1]).squeeze(axis=1).T
@@ -202,11 +219,13 @@ class Worker(torch.nn.Module):
                         torch.from_numpy(feedback_arm0).unsqueeze(0) * (selected_pfiltering == 0) + torch.from_numpy(feedback_arm1).unsqueeze(0) * (selected_pfiltering == 1),
                     )
                 ).float().detach()
-                _, rnn_state_emission = self.gru_emission(input_state.T.unsqueeze(1), rnn_state_emission)
+                if self.learn_emission:
+                    _, rnn_state_emission = self.gru_emission(input_state.T.unsqueeze(1), rnn_state_emission)
 
             # compute parameters            
             params_transition[:, i_trial] = compute_volatility(rnn_state_transition, self.W_output_transition, _return_exp=True)
-            params_emission[:, i_trial] = compute_emission(rnn_state_emission, self.W_output_emission)
+            if self.learn_emission:
+                params_emission[:, i_trial] = compute_emission(rnn_state_emission, self.W_output_emission)
             all_actions[:, i_trial] = selected_action if self.env.agent_type == 'nSSM' else torch.from_numpy(selected_action)
             all_rewards[:, i_trial] = reward if self.env.agent_type == 'nSSM' else torch.from_numpy(outcome_of_selected_action)
                 
@@ -214,7 +233,7 @@ class Worker(torch.nn.Module):
             'rnn_state_transition': rnn_state_transition,
             'rnn_state_emission': rnn_state_emission,
             'params_transition': params_transition,
-            'params_emission': params_emission,
+            'params_emission': params_emission if self.learn_emission else None,
             'log_alphas': log_alphas,
             'actions': all_actions,
             'rewards': all_rewards,
@@ -227,7 +246,7 @@ class Worker(torch.nn.Module):
         model_file = f"{model_dir}/model-{int(nb_episodes)}.pth"
         self.load_state_dict(torch.load(model_file))
 
-    def train(self, num_trials=100):
+    def train(self, num_tasks=100, sample_participant_volatilities=False):
         """
         Main training/evaluation loop
         
@@ -238,14 +257,17 @@ class Worker(torch.nn.Module):
         episode_count = 0
         while episode_count <= self.episode_count_max:  # stopping criterion moved to loop condition
             # reset environment
-            self.env.reset(nb_tasks=num_trials)
+            self.env.reset(nb_tasks=num_tasks, sample_participant_volatilities=sample_participant_volatilities)
 
             # evaluate model
             result = self.evaluate()
             
             # slopes = get_slope(result["params_emission"]).mean(axis=1)
             # slope_loss = torch.relu(-probabilities_feedback.mean(axis=-1)).sum() * 1e6 # torch.relu(-slopes).mean() * 1e5
-            slope_loss = torch.relu(result['params_emission'][:, :, :100].sum(axis=-1) - 0.5).sum() * 1e6
+            if self.learn_emission:
+                slope_loss = torch.relu(result['params_emission'][:, :, :100].sum(axis=-1) - 0.5).sum() * 1e6
+            else:
+                slope_loss = 0
             marginal_loss = -torch.logsumexp(result["log_alphas"], dim=1).mean()
             total_loss = marginal_loss + slope_loss
             
@@ -279,7 +301,7 @@ class Worker(torch.nn.Module):
 
                 self.summary_writer.add_scalar(
                     "Train/Slope_Loss",
-                    float(slope_loss.detach().numpy()),
+                    float(slope_loss.detach().numpy()) if self.learn_emission else 0,
                     episode_count
                 )
 
@@ -316,21 +338,22 @@ if __name__ == "__main__":
     torch.manual_seed(index)
 
     self = Worker(
-        SwitchingBandit(),
+        SwitchingBandit(n_trials=1000),
         "results/source/saved_models",
         "banditGRU_id{0}".format(index),
+        learn_emission=False,
+        episode_count_max=2e4
     )
-
-    self.train()
-    self.load_model()
     
-    ffs = [0.05] * 500 + [0.3] * 500
-
-    self.env.reset(nb_tasks=1000, ffs=ffs)
     start_time = time.time()
-    result = self.evaluate(use_ground_truth=False)
+    self.train()
     end_time = time.time()
-    print(f"Time taken: {end_time - start_time} seconds")
-    estimated_false_positive_rate = result['params_emission'][:, -1, :101].sum(axis=-1)
-    print(estimated_false_positive_rate[:500].mean())
-    print(estimated_false_positive_rate[500:].mean())
+    print(f"Time taken: {end_time - start_time} seconds")    
+    self.load_model()
+
+    self.env.reset(nb_tasks=1000, sample_emission=self.learn_emission)    
+    result = self.evaluate(use_ground_truth=False)
+    if self.learn_emission:
+        estimated_false_positive_rate = result['params_emission'][:, -1, :101].sum(axis=-1)
+        print(estimated_false_positive_rate[:500].mean())
+        print(estimated_false_positive_rate[500:].mean())
