@@ -119,7 +119,7 @@ def mu_distribution(lambda_param=3):
 def false_positive_rate(llrmax=None, return_stimulus_range=False):
     if llrmax is None:
         llrmax = 0.8 + np.random.rand() * (7 - 0.8)
-    nlevel = 50      # Number of discrete stimulus levels
+    nlevel = 100      # Number of discrete stimulus levels
     # Generate stimulus value distribution
     level_list = np.arange(-nlevel, nlevel+1)/nlevel
     llr_list = level_list * llrmax
@@ -182,7 +182,8 @@ def gaussian_false_positive_rate(mu=None, false_positive_feedback=None, return_s
         return stimulus_range, p_gen, mu, sigma, false_positive_feedback
     else:
         return p_gen, mu, sigma, false_positive_feedback
-    
+
+
 class SwitchingBandit:
     def __init__(self, n_arms=2, n_trials=100):
         self.n_arms = n_arms
@@ -209,7 +210,7 @@ class SwitchingBandit:
         self.agent_type = 'nSSM'
     
         for i in range(nb_tasks):
-            self.nu[i] = nus[i] if nus is not None else volatility_distribution()
+            self.nu[i] = nus[i] if nus is not None else volatility_distribution()                
             if correct_arms is None:
                 self.correct_arms[i, 0] = np.random.randint(self.n_arms)
 
@@ -225,6 +226,7 @@ class SwitchingBandit:
                 false_positive_feedback=ffs[i] if ffs is not None else None,
                 mu=mus[i] if mus is not None else None
             )
+
             self.idx_arm0[i] = np.random.choice(np.arange(len(stimulus_range)), p=self.p_gen[i], size=[self.n_trials], replace=True)
             self.feedback_arm0[i] = stimulus_range[self.idx_arm0[i]]
             self.feedback_arm0[i][self.correct_arms[i].astype(bool)] *= -1
