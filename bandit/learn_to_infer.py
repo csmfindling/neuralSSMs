@@ -48,15 +48,15 @@ class Worker(torch.nn.Module):
         self.model_name = model_name + "_init_{0}_optim_{1}_episodeNbMax_{2}_numUnits_{3}_rnnType_{4}_inputType_{5}".format(
             self.init_type, optimizer, int(self.episode_count_max), num_units, rnn_type, input_type
         )
-        self.lambda_param = 5
-        self.nu_std = 0.5
+        self.lambda_param = 10
         if vol_prior:
+            # per-agent prior, both drawn from the seeded RNG: location m ~ Exp(lambda) on [0.01, 0.7], tightness nu_std from {0.1, 0.3, 0.5}
             self.sampled_vol_prior = volatility_distribution(lambda_param=self.lambda_param, low_bound=0.01, upp_bound=0.7)
-            self.model_name += ("_" + str(self.sampled_vol_prior).replace('.', '_'))
-            self.model_path += f"_participantVariability_lambda_{self.lambda_param}_nuStd_{str(self.nu_std).replace('.', '_')}"
-            self.summary_writer = tensorboard.SummaryWriter(
-                f"results/source/trainings_fullRNN_participantVariability_lambda_{self.lambda_param}_nuStd_{str(self.nu_std).replace('.', '_')}/" + str(self.model_name)
-            )
+            self.nu_std = float(np.random.choice([0.1, 0.3, 0.5]))
+            self.model_name += f"_m_{self.sampled_vol_prior}_nuStd_{self.nu_std}".replace('.', '_')
+            batch = f"_participantVariability_lambda_{self.lambda_param}_nuStdSampled"
+            self.model_path += batch
+            self.summary_writer = tensorboard.SummaryWriter(f"results/source/trainings_fullRNN{batch}/" + str(self.model_name))
         else:
             self.summary_writer = tensorboard.SummaryWriter("results/source/trainings_fullRNN/" + str(self.model_name))
 
