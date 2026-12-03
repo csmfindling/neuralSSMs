@@ -4,6 +4,18 @@ import torch
 from scipy.stats import truncnorm
 from scipy.optimize import brentq
 
+def prior_mean_distribution(low_bound=0.01, upp_bound=0.7):
+    # log-uniform prior location m, rounded to 2 decimals
+    return np.round(np.exp(np.random.uniform(np.log(low_bound), np.log(upp_bound))), 2)
+
+
+def volatility_around_prior(m, log_sd=0.3, low_bound=0, upp_bound=1):
+    # lognormal volatility around m: one sd = a factor exp(log_sd)
+    while True:
+        nu = m * np.exp(log_sd * np.random.randn())
+        if low_bound < nu < upp_bound:
+            return nu
+        
 def fit_exponential_distribution(data):
     """
     Fit an exponential distribution to data and estimate the rate parameter (lambda).
@@ -96,7 +108,7 @@ def sample_truncated_exponential(size=1, lambda_param=1.0, ub=1.0, u=None):
 
 def volatility_distribution(lambda_param=10, upp_bound=0.4, low_bound=0):
     while True:
-        nu = np.random.exponential(1./lambda_param) + low_bound
+        nu = np.round(np.random.exponential(1./lambda_param) + low_bound, 2)
         if nu < upp_bound:
             break
     return nu
@@ -184,6 +196,17 @@ def gaussian_false_positive_rate(mu=None, false_positive_feedback=None, return_s
         return p_gen, mu, sigma, false_positive_feedback
 
 
+def sample_emission(mu=None, false_positive_feedback=None, max_attempts=100):
+    # gaussian_false_positive_rate, redrawing the rare (mu ~ 0) draw it cannot solve;
+    # if mu or the false-feedback rate was pinned by the caller, the error is raised instead
+    for attempt in range(max_attempts):
+        try:
+            return gaussian_false_positive_rate(mu=mu, false_positive_feedback=false_positive_feedback)
+        except RuntimeError:
+            if mu is not None or attempt == max_attempts - 1:
+                raise
+
+
 class SwitchingBandit:
     def __init__(self, n_arms=2, n_trials=100):
         self.n_arms = n_arms
@@ -222,7 +245,7 @@ class SwitchingBandit:
                     else:  # No switch
                         self.correct_arms[i, t] = self.correct_arms[i, t-1]
 
-            self.p_gen[i], self.mus[i], self.sigmas[i], self.false_positive_feedback[i] = gaussian_false_positive_rate(
+            self.p_gen[i], self.mus[i], self.sigmas[i], self.false_positive_feedback[i] = sample_emission(
                 false_positive_feedback=ffs[i] if ffs is not None else None,
                 mu=mus[i] if mus is not None else None
             )
@@ -255,11 +278,16 @@ class SwitchingBandit:
         self.feedback_arm1 = -self.feedback_arm0
         self.condition_index = subtrials_df['cond'].iloc[0]
         self.trlnum = np.array(subtrials_df['trlnum'].iloc[0]).astype(int)
+        # participant's choice made before seeing stim[t]: rprv (1/2) -> arm (0/1); arm 0 is the arm whose feedback is stim
+        # (a missing previous response is NaN in the data; the fitting model treats it as 2, so do the same)
+        rprv = np.array(subtrials_df['rprv'].iloc[0], dtype=float)
+        self.selected_actions = (np.where(np.isnan(rprv), 2, rprv).astype(int) - 1)[None]
 
         if block_ids is not None:
             self.block_index = np.array(subtrials_df['block_id'].iloc[0]).astype(int)
             self.feedback_arm0 = self.feedback_arm0[0, np.isin(self.block_index, block_ids)][None]
             self.feedback_arm1 = self.feedback_arm1[0, np.isin(self.block_index, block_ids)][None]
+            self.selected_actions = self.selected_actions[0, np.isin(self.block_index, block_ids)][None]
             self.n_trials = len(self.feedback_arm0[0])
             self.trlnum = self.trlnum[np.isin(self.block_index, block_ids)]
 

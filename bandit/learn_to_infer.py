@@ -1,11 +1,13 @@
 import numpy as np
 import torch
+torch.set_num_threads(1)
 import sys
 from task import SwitchingBandit
 from torch.utils import tensorboard
 import os
 from func_utils import compute_volatility, compute_emission
 from fit_model import stimfun_colour, stimfun_bandit
+from task import volatility_distribution, volatility_around_prior
 
 def get_slope(data):
     """
@@ -32,10 +34,11 @@ def get_slope(data):
 class Worker(torch.nn.Module):
     def __init__(
             self, game, model_path, model_name, num_units=32, init_type="xavier", optimizer="Adam", episode_count_max=5e4,
-            rnn_type="GRU", input_type='logodds'
+            rnn_type="GRU", input_type='logodds', vol_prior=False
         ):
         assert input_type in ['reward', 'logodds']
-        super().__init__()
+        super().__init__()        
+        self.vol_prior = vol_prior
         self.model_path = model_path
         self.env = game
         self.episode_rewards = []
@@ -45,8 +48,19 @@ class Worker(torch.nn.Module):
         self.model_name = model_name + "_init_{0}_optim_{1}_episodeNbMax_{2}_numUnits_{3}_rnnType_{4}_inputType_{5}".format(
             self.init_type, optimizer, int(self.episode_count_max), num_units, rnn_type, input_type
         )
-        self.summary_writer = tensorboard.SummaryWriter("results/source/trainings_fullRNN/" + str(self.model_name))
-        self.nb_units = num_units
+        self.lambda_param = 5
+        self.nu_std = 0.5
+        if vol_prior:
+            self.sampled_vol_prior = volatility_distribution(lambda_param=self.lambda_param, low_bound=0.01, upp_bound=0.7)
+            self.model_name += ("_" + str(self.sampled_vol_prior).replace('.', '_'))
+            self.model_path += f"_participantVariability_lambda_{self.lambda_param}_nuStd_{str(self.nu_std).replace('.', '_')}"
+            self.summary_writer = tensorboard.SummaryWriter(
+                f"results/source/trainings_fullRNN_participantVariability_lambda_{self.lambda_param}_nuStd_{str(self.nu_std).replace('.', '_')}/" + str(self.model_name)
+            )
+        else:
+            self.summary_writer = tensorboard.SummaryWriter("results/source/trainings_fullRNN/" + str(self.model_name))
+
+        self.nb_units = num_units        
 
         # transition RNN
         if rnn_type == "RNN":
@@ -80,7 +94,7 @@ class Worker(torch.nn.Module):
             lr=1e-3
         )
     
-    def evaluate(self, rnn_state_transition=None, rnn_state_emission=None, update_state=True, use_ground_truth=False):
+    def evaluate(self, rnn_state_transition=None, rnn_state_emission=None, update_state=True, use_ground_truth=False, use_participant_actions=False):
         """
         Evaluates the model by running forward passes and optionally returning rewards
         
@@ -100,6 +114,8 @@ class Worker(torch.nn.Module):
         log_predict_probs_all_trials = torch.ones([self.env.n_tasks, self.env.n_trials, self.env.n_arms]) * np.log(0.5)
         all_actions = torch.zeros([self.env.n_tasks, self.env.n_trials])
         all_rewards = torch.zeros([self.env.n_tasks, self.env.n_trials])
+        rnn_state_transitions = np.zeros([self.env.n_tasks, self.env.n_trials, self.nb_units])
+        rnn_state_emissions = np.zeros([self.env.n_tasks, self.env.n_trials, self.nb_units])
 
         # evaluate for each trial
         for i_trial in range(self.env.n_trials):
@@ -125,10 +141,13 @@ class Worker(torch.nn.Module):
                 import ipdb; ipdb.set_trace()
 
             if self.env.agent_type == 'participant':
-                #selected_action = self.env.selected_actions[:, i_trial] # ground truth action
-                selected_action = (
-                     log_predict_probs.argmax(dim=1)
-                ).detach().numpy()
+                if use_participant_actions:
+                    # replay the participant's own choice (env.selected_actions, set in reset_to_participant_task)
+                    selected_action = self.env.selected_actions[:, i_trial]
+                else:
+                    selected_action = (
+                        log_predict_probs.argmax(dim=1)
+                    ).detach().numpy()
 
                 stimfun = stimfun_colour if self.env.condition_index == 1 else stimfun_bandit
                 outcome_of_selected_action = (
@@ -207,12 +226,16 @@ class Worker(torch.nn.Module):
             # compute parameters            
             params_transition[:, i_trial] = compute_volatility(rnn_state_transition, self.W_output_transition, _return_exp=True)
             params_emission[:, i_trial] = compute_emission(rnn_state_emission, self.W_output_emission)
+            rnn_state_transitions[:, i_trial] = rnn_state_transition.detach().numpy()
+            rnn_state_emissions[:, i_trial] = rnn_state_emission.detach().numpy()
             all_actions[:, i_trial] = selected_action if self.env.agent_type == 'nSSM' else torch.from_numpy(selected_action)
             all_rewards[:, i_trial] = reward if self.env.agent_type == 'nSSM' else torch.from_numpy(outcome_of_selected_action)
                 
         return {
             'rnn_state_transition': rnn_state_transition,
             'rnn_state_emission': rnn_state_emission,
+            "rnn_state_transitions": rnn_state_transitions,
+            "rnn_state_emissions": rnn_state_emissions,
             'params_transition': params_transition,
             'params_emission': params_emission,
             'log_alphas': log_alphas,
@@ -227,18 +250,22 @@ class Worker(torch.nn.Module):
         model_file = f"{model_dir}/model-{int(nb_episodes)}.pth"
         self.load_state_dict(torch.load(model_file))
 
-    def train(self, num_trials=100):
+    def train(self, nb_tasks=100, start_episode=0):
         """
         Main training/evaluation loop
-        
+
         Args:
-            num_trials: Number of parallel trials to run
-            num_steps: Number of steps per sequence
+            nb_tasks: Number of parallel tasks per episode
+            start_episode: episode to resume from (call load_model(start_episode) first); checkpoints and logs continue from there
         """
-        episode_count = 0
+        episode_count = start_episode
         while episode_count <= self.episode_count_max:  # stopping criterion moved to loop condition
             # reset environment
-            self.env.reset(nb_tasks=num_trials)
+            if self.vol_prior:
+                nus = np.array([volatility_around_prior(self.sampled_vol_prior, log_sd=self.nu_std) for _ in range(nb_tasks)])
+            else:
+                nus = None
+            self.env.reset(nb_tasks=nb_tasks, nus=nus)
 
             # evaluate model
             result = self.evaluate()
@@ -319,8 +346,10 @@ if __name__ == "__main__":
         SwitchingBandit(),
         "results/source/saved_models",
         "banditGRU_id{0}".format(index),
+        vol_prior=True
     )
-
+    
+    # resume from a checkpoint: load the weights, reseed so the task sequence does not repeat the first run, continue the episode count
     self.train()
     self.load_model()
     
