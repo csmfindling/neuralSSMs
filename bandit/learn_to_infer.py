@@ -52,7 +52,7 @@ class Worker(torch.nn.Module):
         if vol_prior:
             # per-agent prior, both drawn from the seeded RNG: location m ~ Exp(lambda) on [0.01, 0.7], tightness nu_std from {0.1, 0.3, 0.5}
             self.sampled_vol_prior = volatility_distribution(lambda_param=self.lambda_param, low_bound=0.01, upp_bound=0.7)
-            self.nu_std = float(np.random.choice([0.1, 0.3, 0.5]))
+            self.nu_std = float(np.random.choice([0.05, 0.7])) #float(np.random.choice([0.1, 0.3, 0.5]))
             self.model_name += f"_m_{self.sampled_vol_prior}_nuStd_{self.nu_std}".replace('.', '_')
             batch = f"_participantVariability_lambda_{self.lambda_param}_nuStdSampled"
             self.model_path += batch
